@@ -26,13 +26,14 @@ class Game:
         self.screen = pygame.display.set_mode(
             (settings.SCREEN_WIDTH, settings.SCREEN_HEIGHT)
         )
-        pygame.display.set_caption("李星小游戏")  # 设置窗口标题栏文字
+        pygame.display.set_caption("格斗小游戏")  # 设置窗口标题栏文字
 
         self.clock = pygame.time.Clock()  # 时钟对象，用来控制帧率
         self.running = True               # 主循环是否继续运行
 
         # 玩家选择结果。选人界面会写入它们，战斗界面会读取它们。
-        self.selected_hero = None         # 选中的英雄：HERO_IORI 或 HERO_OROCHI
+        self.selected_hero = None         # 玩家 1 选中的英雄
+        self.player2_hero = None          # 玩家 2 的英雄；单人模式下自动填另一个英雄
         self.battle_mode = None           # 对战模式：1 双人，2 单人挑战 AI
 
         # 把四个场景对象全部创建好，后面通过状态常量切换。

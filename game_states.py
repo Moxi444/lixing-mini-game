@@ -159,6 +159,100 @@ def draw_centered_text(screen, text, y, size, color):
 
 
 # ============================================================
+# 二点五、背景：纯 pygame.draw 绘制的渐变夜空
+# ------------------------------------------------------------
+# 原来四个界面都是 draw_background(screen) 纯黑，比较单调。
+# 现在改成：渐变夜空 + 星星 + 月亮 + 云 + 远山 + 地面。
+# 静态部分只画一次并缓存成 Surface，不会拖慢帧率；
+# 另外叠几颗会闪烁的星星，让画面有动态感。
+# 全部用 pygame.draw 画，零图片，符合原项目要求。
+# ============================================================
+
+HORIZON = 530              # 地平线所在的 y 坐标
+_background_cache = None   # 静态背景缓存，第一次用时才生成
+
+
+def mix_color(c1, c2, ratio):
+    """在两种颜色之间插值，ratio=0 得到 c1，ratio=1 得到 c2，用来画渐变。"""
+    return tuple(int(c1[i] + (c2[i] - c1[i]) * ratio) for i in range(3))
+
+
+def build_background():
+    """生成静态背景：只在游戏第一次绘制时调用一次。"""
+    surf = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT))  # 建一张和窗口一样大的画布
+
+    # 1. 天空渐变：从顶部的深蓝紫慢慢过渡到底部的暖紫红
+    for y in range(HORIZON):
+        color = mix_color(SKY_TOP, SKY_BOTTOM, y / HORIZON)
+        pygame.draw.line(surf, color, (0, y), (SCREEN_WIDTH, y))
+
+    # 2. 星星：固定随机种子，保证每次运行位置一致，不会闪来闪去
+    random.seed(2026)
+    for _ in range(90):
+        x = random.randint(0, SCREEN_WIDTH - 1)
+        y = random.randint(8, 300)
+        radius = random.choice((1, 1, 1, 2))
+        pygame.draw.circle(surf, STAR_COLOR, (x, y), radius)
+
+    # 3. 月亮：先画几圈淡淡的光晕，再画亮黄的月盘
+    moon_x, moon_y = 655, 115
+    for radius in range(74, 38, -6):
+        pygame.draw.circle(surf, MOON_GLOW, (moon_x, moon_y), radius, 1)
+    pygame.draw.circle(surf, MOON_COLOR, (moon_x, moon_y), 36)
+
+    # 4. 云朵：几个椭圆叠在一起，做出蓬松的感觉
+    for cx, cy, width in ((120, 150, 90), (390, 205, 70), (520, 95, 55)):
+        pygame.draw.ellipse(surf, CLOUD_COLOR, (cx, cy, width, 18))
+        pygame.draw.ellipse(surf, CLOUD_COLOR, (cx + 18, cy - 10, width - 30, 20))
+
+    # 5. 远山和近山：两层多边形剪影，做出景深
+    pygame.draw.polygon(surf, MOUNTAIN_FAR, [
+        (0, 410), (80, 330), (150, 385), (240, 285), (330, 375),
+        (430, 300), (520, 390), (620, 320), (710, 385), (800, 310),
+        (800, HORIZON), (0, HORIZON),
+    ])
+    pygame.draw.polygon(surf, MOUNTAIN_NEAR, [
+        (0, 475), (90, 410), (180, 462), (280, 390), (390, 470),
+        (500, 415), (610, 480), (720, 400), (800, 450),
+        (800, HORIZON), (0, HORIZON),
+    ])
+
+    # 6. 地面渐变：从地平线往下越来越暗
+    for y in range(HORIZON, SCREEN_HEIGHT):
+        ratio = (y - HORIZON) / (SCREEN_HEIGHT - HORIZON)
+        color = mix_color(GROUND_TOP, GROUND_BOTTOM, ratio)
+        pygame.draw.line(surf, color, (0, y), (SCREEN_WIDTH, y))
+
+    # 7. 地面纹理：一条地平线、两条横线、一组透视斜线
+    pygame.draw.line(surf, FLOOR_LINE, (0, HORIZON), (SCREEN_WIDTH, HORIZON), 3)
+    for y in (552, 578):
+        pygame.draw.line(surf, FLOOR_LINE, (0, y), (SCREEN_WIDTH, y), 1)
+    for x in range(0, SCREEN_WIDTH, 80):
+        pygame.draw.line(surf, FLOOR_LINE, (x, HORIZON), (x + 30, SCREEN_HEIGHT), 1)
+
+    return surf
+
+
+def draw_background(screen):
+    """四个场景统一调用：先把静态背景贴上来，再叠加闪烁的星星。"""
+    global _background_cache
+    if _background_cache is None:
+        _background_cache = build_background()      # 第一次调用时生成缓存
+    screen.blit(_background_cache, (0, 0))
+
+    # 动态闪烁：固定 12 颗星，按系统时间改变亮度
+    ticks = pygame.time.get_ticks()
+    random.seed(99)
+    for _ in range(12):
+        x = random.randint(0, SCREEN_WIDTH - 1)
+        y = random.randint(8, 260)
+        level = int(120 + 135 * abs(((ticks // 600) + x) % 5) / 4)
+        pygame.draw.circle(
+            screen, (level, level, min(255, level + 25)), (x, y), 2
+        )
+
+
+# ============================================================
 # 三、飞行道具类：大蛇薙的能量块
 # ============================================================
 
@@ -218,8 +312,8 @@ class Fighter:
         self.y = float(y)                         # 逻辑脚底 y
         self.facing = facing                      # 朝向：1 右，-1 左
 
-        self.max_hp = 100                         # 最大血量
-        self.hp = 100                             # 当前血量
+        self.max_hp = MAX_HP                      # 最大血量，统一在 settings.py 配置
+        self.hp = MAX_HP                          # 当前血量，开局满血
         self.speed = 185                          # 走路速度，像素/秒
         self.vx = 0                               # 横向速度
         self.vy = 0                               # 纵向速度
@@ -506,8 +600,9 @@ class StartState(GameState):
     """显示标题，按空格进入第二章。"""
 
     def on_enter(self):
-        # 重新开始游戏时清空旧选择
+        # 重新开始游戏时清空旧选择，避免上一局的选择残留
         self.game.selected_hero = None
+        self.game.player2_hero = None
         self.game.battle_mode = None
 
     def handle_event(self, event):
@@ -518,8 +613,8 @@ class StartState(GameState):
         pass
 
     def draw(self, screen):
-        screen.fill(BLACK)                         # 黑色背景
-        draw_centered_text(screen, "李星小游戏", 130, 72, YELLOW)
+        draw_background(screen)                         # 渐变夜空背景
+        draw_centered_text(screen, "格斗小游戏", 130, 72, YELLOW)
 
         # 让提示闪烁：用系统时间除以 500ms 判断奇偶
         if (pygame.time.get_ticks() // 500) % 2 == 0:
@@ -535,67 +630,93 @@ class StartState(GameState):
 
 class SelectState(GameState):
     """
-    先按 1/2 选英雄，再按 1/2 选模式，最后按回车进入格斗。
-    注意：同样按 1/2，第一阶段选英雄，第二阶段选对战模式。
+    选人流程分成三步：
+    1. 先选对战模式：1 双人对战 / 2 单人挑战 AI
+    2. 再选玩家 1 的英雄：1 八神 / 2 大蛇
+    3. 双人模式下玩家 2 再选自己的英雄（可以两个人都选八神）；
+       单人模式下敌方自动使用另一位英雄。
+    最后按回车进入格斗。
     """
 
     def handle_event(self, event):
         if event.type != pygame.KEYDOWN:
             return
 
+        # 第一步：选对战模式
+        if self.game.battle_mode is None:
+            if event.key == pygame.K_1:
+                self.game.battle_mode = 1          # 双人对战
+            elif event.key == pygame.K_2:
+                self.game.battle_mode = 2          # 单人挑战 AI
+            return
+
+        # 第二步：玩家 1 选英雄
         if self.game.selected_hero is None:
-            # 第一阶段：选英雄
             if event.key == pygame.K_1:
                 self.game.selected_hero = HERO_IORI
             elif event.key == pygame.K_2:
                 self.game.selected_hero = HERO_OROCHI
+            else:
+                return                             # 其他键忽略
+            # 单人模式不需要玩家 2 选，直接确定敌方英雄
+            if self.game.battle_mode == 2:
+                self.game.player2_hero = OTHER_HERO[self.game.selected_hero]
             return
 
-        # 第二阶段：选对战模式
-        if event.key == pygame.K_1:
-            self.game.battle_mode = 1              # 双人对战
-        elif event.key == pygame.K_2:
-            self.game.battle_mode = 2              # 单人挑战 AI
+        # 第三步：双人模式下玩家 2 选英雄，允许和玩家 1 相同
+        if self.game.battle_mode == 1 and self.game.player2_hero is None:
+            if event.key == pygame.K_1:
+                self.game.player2_hero = HERO_IORI
+            elif event.key == pygame.K_2:
+                self.game.player2_hero = HERO_OROCHI
+            return
 
-        # 英雄和模式都选好，回车进入第三章
-        if event.key == pygame.K_RETURN and self.game.battle_mode is not None:
+        # 全部选好，回车进入第三章
+        if event.key == pygame.K_RETURN:
             self.game.set_state(STATE_FIGHT)
 
     def update(self, dt):
         pass
 
     def draw(self, screen):
-        screen.fill(BLACK)
-        draw_centered_text(screen, "选取英雄", 70, 52, YELLOW)
+        draw_background(screen)
+        draw_centered_text(screen, "选取模式与英雄", 50, 46, YELLOW)
 
-        # 根据是否选中来决定文字颜色
-        iori_color = YELLOW if self.game.selected_hero == HERO_IORI else WHITE
-        orochi_color = YELLOW if self.game.selected_hero == HERO_OROCHI else WHITE
-        if self.game.selected_hero is not None:
-            if self.game.selected_hero != HERO_IORI:
-                iori_color = GRAY
-            if self.game.selected_hero != HERO_OROCHI:
-                orochi_color = GRAY
-
-        draw_centered_text(screen, "1. 八神", 160, 36, iori_color)
-        draw_centered_text(screen, "2. 大蛇", 220, 36, orochi_color)
-
-        if self.game.selected_hero is None:
-            draw_centered_text(screen, "请按数字键 1 或 2 选择英雄", 320, 24, WHITE)
+        # 第一步：选对战模式
+        if self.game.battle_mode is None:
+            draw_centered_text(screen, "先选择对战模式", 160, 30, WHITE)
+            draw_centered_text(screen, "1. 双人对战（两名玩家各选英雄）", 230, 27, YELLOW)
+            draw_centered_text(screen, "2. 单人挑战 AI（敌方自动用另一位英雄）", 285, 27, YELLOW)
             return
 
-        # 已选英雄时，显示英雄风格说明
+        mode_text = "双人对战" if self.game.battle_mode == 1 else "单人挑战 AI"
+        draw_centered_text(screen, "模式：" + mode_text, 115, 26, GREEN)
+
+        # 第二步：玩家 1 选英雄
+        if self.game.selected_hero is None:
+            draw_centered_text(screen, "玩家 1 请选择英雄", 180, 28, WHITE)
+            draw_centered_text(screen, "1. 八神", 250, 34, WHITE)
+            draw_centered_text(screen, "2. 大蛇", 310, 34, WHITE)
+            return
+
         hero = HEROES[self.game.selected_hero]
-        draw_centered_text(screen, "已选择：" + hero["name"], 300, 28, hero["color"])
-        draw_centered_text(screen, hero["style"], 340, 18, GRAY)
-        draw_centered_text(screen, "敌方自动使用另一位英雄", 375, 18, GRAY)
+        draw_centered_text(screen, "玩家 1 已选择：" + hero["name"], 170, 26, hero["color"])
+        draw_centered_text(screen, hero["style"], 210, 18, GRAY)
 
-        draw_centered_text(screen, "按 1 双人对战，按 2 单人挑战 AI", 430, 26, WHITE)
+        # 第三步：双人模式下玩家 2 选英雄
+        if self.game.battle_mode == 1 and self.game.player2_hero is None:
+            draw_centered_text(screen, "玩家 2 请选择英雄（可以选相同的）", 260, 26, WHITE)
+            draw_centered_text(screen, "1. 八神", 325, 34, WHITE)
+            draw_centered_text(screen, "2. 大蛇", 385, 34, WHITE)
+            return
 
-        if self.game.battle_mode is not None:
-            mode_text = "双人对战" if self.game.battle_mode == 1 else "单人挑战 AI"
-            draw_centered_text(screen, "模式：" + mode_text, 480, 24, GREEN)
-            draw_centered_text(screen, "按回车进入格斗", 525, 24, YELLOW)
+        # 双方英雄确定，等待回车
+        enemy = HEROES[self.game.player2_hero]
+        if self.game.battle_mode == 2:
+            draw_centered_text(screen, "敌方自动使用：" + enemy["name"], 275, 24, enemy["color"])
+        else:
+            draw_centered_text(screen, "玩家 2 已选择：" + enemy["name"], 275, 24, enemy["color"])
+        draw_centered_text(screen, "按回车进入格斗", 460, 28, YELLOW)
 
 
 # ============================================================
@@ -621,9 +742,17 @@ class FightState(GameState):
     }
 
     def on_enter(self):
-        # 玩家 1 使用刚才选的英雄，敌方自动使用另一个英雄
+        # 正常流程一定先选好英雄；这里补默认值，防止调试时直接跳场景导致崩溃
+        if self.game.selected_hero is None:
+            self.game.selected_hero = HERO_IORI
+        if self.game.player2_hero is None:
+            self.game.player2_hero = OTHER_HERO[self.game.selected_hero]
+        if self.game.battle_mode is None:
+            self.game.battle_mode = 2
+
+        # 玩家 1 用自己选的英雄；玩家 2 用双人模式下自己选的英雄
         self.player1 = Fighter(self.game.selected_hero, 220, 500, 1, is_ai=False)
-        enemy_key = OTHER_HERO[self.game.selected_hero]
+        enemy_key = self.game.player2_hero
         is_ai = self.game.battle_mode == 2
         self.player2 = Fighter(enemy_key, 580, 500, -1, is_ai=is_ai)
 
@@ -711,7 +840,8 @@ class FightState(GameState):
             ai.ai_decision_time = now                 # 记录本次决策时间
             distance = abs(ai.x - target.x)           # 与目标水平距离
 
-            if ai.hp < 35 and distance < 220:
+            # 血量低于 35% 且敌人较近时后退。用比例判断，血量调大后依然有效
+            if ai.hp < ai.max_hp * 0.35 and distance < 220:
                 # 血量低且敌人较近：后退
                 ai.ai_state = "retreat"
                 ai.ai_move_dir = 1 if ai.x < target.x else -1
@@ -841,7 +971,7 @@ class FightState(GameState):
             screen.blit(render_text(text, 14, color), (x, now_y + i * 18))
 
     def draw(self, screen):
-        screen.fill(BLACK)
+        draw_background(screen)
 
         # 屏幕震动：只改变绘制偏移，碰撞一直用角色的逻辑坐标
         offx = 0
@@ -850,10 +980,10 @@ class FightState(GameState):
             offx = random.randint(-self.shake_amount, self.shake_amount)
             offy = random.randint(-self.shake_amount // 2, self.shake_amount // 2)
 
-        # 背景地面线，也跟随震动偏移
+        # 擂台边缘线：跟着震动偏移，让命中时的震动更明显
         pygame.draw.line(
-            screen, DARK_GRAY,
-            (offx, 530 + offy), (SCREEN_WIDTH + offx, 530 + offy), 4
+            screen, FLOOR_LINE,
+            (offx, HORIZON + offy), (SCREEN_WIDTH + offx, HORIZON + offy), 2
         )
 
         # 画世界物体：飞行道具和角色
@@ -887,7 +1017,10 @@ class FightState(GameState):
 
         # 分出胜负后的提示覆盖层
         if self.result_text:
-            pygame.draw.rect(screen, (0, 0, 0), (150, 220, 500, 150))
+            # 半透明深色遮罩，让提示文字在背景上也看得清
+            overlay = pygame.Surface((500, 150), pygame.SRCALPHA)
+            overlay.fill((10, 10, 28, 225))
+            screen.blit(overlay, (150, 220))
             pygame.draw.rect(screen, WHITE, (150, 220, 500, 150), 3)
             draw_centered_text(screen, self.result_text, 250, 48, YELLOW)
             draw_centered_text(screen, "按空格进入第四章（ESC 也可直接进入）", 320, 22, WHITE)
@@ -919,7 +1052,7 @@ class EndState(GameState):
             self.game.set_state(STATE_START)              # 自动返回第一章
 
     def draw(self, screen):
-        screen.fill(BLACK)
+        draw_background(screen)
         draw_centered_text(screen, "游戏结束", 150, 64, YELLOW)
         draw_centered_text(screen, "感谢游玩", 250, 44, WHITE)
         draw_centered_text(screen, "按 R 键重新开始游戏", 350, 28, GREEN)
