@@ -11,6 +11,8 @@ game_states.py
 3. 场景切换只通过 game.set_state(状态常量) 完成。
 """
 
+import math    # 三角函数 sin/cos 用来做呼吸、弹跳、颜色循环等周期动画
+
 import random  # 屏幕震动时需要随机偏移
 
 import pygame  # 绘图、事件、按键、计时都靠它
@@ -170,6 +172,79 @@ def draw_centered_text(screen, text, y, size, color):
 
 
 # ============================================================
+# 二点四、文字动画工具
+# ------------------------------------------------------------
+# 下面的函数让文字“动起来”，全部只靠数学公式 + 系统时间，
+# 不依赖任何图片或音频。原理：pygame.time.get_ticks() 返回从
+# 游戏启动到现在的毫秒数，把它换算成正弦波 sin()，就能得到
+# 0~1 之间来回变化的数值，用它控制颜色、大小、位置、透明度。
+# ============================================================
+
+def wave(ticks, period_ms=1000, speed=1.0, phase=0.0):
+    """
+    返回一个在 0~1 之间平滑来回变化的数，是下面所有动画的基础。
+    ticks    : 当前系统毫秒时间
+    period_ms: 一个完整来回需要多少毫秒，越大越慢
+    speed    : 加快/减慢倍数（其实和 period 作用类似，方便微调）
+    phase    : 相位偏移，让多个物体不同步地动
+    """
+    angle = (ticks / period_ms) * math.tau * speed + phase  # 把时间换成角度
+    return (math.sin(angle) + 1) / 2                        # sin 的 -1~1 映射到 0~1
+
+
+def rainbow_color(ticks, phase=0.0):
+    """
+    根据时间生成会循环的彩虹色 (r, g, b)。
+    用三个错开相位的正弦波分别控制红、绿、蓝三个通道，
+    每个通道都在 110~255 之间起伏，叠起来就是不断变化的彩色。
+    """
+    def channel(offset):
+        return int(110 + 145 * wave(ticks, 2600, 1.0, phase + offset))
+    return (channel(0), channel(math.tau / 3), channel(math.tau * 2 / 3))
+
+
+def draw_animated_text(screen, text, y, size, color, mode="pulse",
+                       ticks=None, phase=0.0, align="center"):
+    """
+    动画版居中文字：支持四种模式，调用方式和 draw_centered_text 类似。
+    mode 可选：
+      "pulse"   呼吸：字号在 size 附近轻微放大缩小
+      "bounce"  弹跳：文字上下跳动，像在蹦
+      "rainbow" 彩虹：颜色随时间循环变化
+      "fade"    呼吸透明度：时隐时现
+    ticks : 传入系统时间；不传就自己取当前时间
+    phase : 相位偏移，让多个文字不同步
+    """
+    if ticks is None:                              # 没传时间就取当前系统时间
+        ticks = pygame.time.get_ticks()
+
+    draw_size = size                               # 默认字号不变
+    draw_color = color                             # 默认颜色不变
+    offset_y = 0                                   # 默认不偏移位置
+
+    if mode == "pulse":                            # 呼吸：字号 0.94~1.06 倍循环
+        draw_size = max(8, int(size * (0.94 + 0.12 * wave(ticks, 1100, 1.0, phase))))
+    elif mode == "bounce":                         # 弹跳：最多上跳 14 像素
+        offset_y = -int(14 * wave(ticks, 900, 1.0, phase))
+    elif mode == "rainbow":                        # 彩虹：颜色随时间变
+        draw_color = rainbow_color(ticks, phase)
+    elif mode == "fade":                           # 淡入淡出：透明度 90~255
+        draw_color = color
+
+    surface = render_text(text, draw_size, draw_color)   # 用统一中文字体渲染当前帧
+
+    if mode == "fade":                             # 淡入淡出要改的是整张图的透明度
+        surface = surface.copy()                   # 复制一份，避免改到字体缓存里的原图
+        surface.set_alpha(int(90 + 165 * wave(ticks, 1300, 1.0, phase)))
+
+    if align == "center":                          # 居中对齐
+        x = (SCREEN_WIDTH - surface.get_width()) // 2
+    else:                                          # 左对齐（给出 x 坐标时用）
+        x = align
+    screen.blit(surface, (x, y + offset_y))        # 把这一帧的文字画到屏幕
+
+
+# ============================================================
 # 二点五、背景：纯 pygame.draw 绘制的渐变夜空
 # ------------------------------------------------------------
 # 原来四个界面都是 draw_background(screen) 纯黑，比较单调。
@@ -261,6 +336,96 @@ def draw_background(screen):
         pygame.draw.circle(
             screen, (level, level, min(255, level + 25)), (x, y), 2
         )
+
+
+# ============================================================
+# 二点六、格斗背景：会挥手跳跃的加油小人观众
+# ------------------------------------------------------------
+# 在擂台后方（地平线附近）画两排小观众，左边给玩家1加油，
+# 右边给玩家2加油。每个小人 = 圆头 + 矩形身体 + 两条线段手臂，
+# 全部 pygame.draw / render_text 绘制，零图片零音频。
+# 动画：身体上下跳动 + 手臂挥动 + 举手里的“加油”小旗。
+# 所有节奏都由 ticks（系统毫秒时间）驱动，几个小人相位不同，
+# 所以不会整齐划一，看起来像真的在加油。
+# ============================================================
+
+# “加油”小旗的文字图缓存：同一个字号只渲染一次，避免每帧重复创建。
+_cheer_sign_cache = {}
+
+
+def draw_cheer_crowd(screen, ticks, excited=False, offx=0, offy=0):
+    """
+    在擂台后方画一群加油小人。
+    ticks   : 系统毫秒时间，用来驱动所有周期动画
+    excited : 分出胜负后为 True，小人们跳得更快更高
+    offx/offy: 屏幕震动偏移，让观众和擂台一起轻微抖动
+    """
+    # 观众站位：每个是 (x, 脚底y, 身体颜色, 动画相位, 手举旗子?)
+    # 左边一群偏暖色（呼应玩家1八神），右边一群偏冷色（呼应玩家2大蛇）
+    crowd = [
+        (60,  520, (235, 95, 95),  0.0, True),
+        (120, 528, (255, 160, 70), 0.8, False),
+        (185, 518, (240, 120, 150), 1.6, True),
+        (250, 526, (230, 200, 90), 2.4, False),
+        (315, 520, (210, 100, 130), 3.2, False),
+        (485, 520, (110, 120, 240), 0.4, True),
+        (550, 527, (90, 200, 230),  1.2, False),
+        (615, 518, (160, 110, 235), 2.0, True),
+        (680, 526, (95, 210, 200),  2.8, False),
+        (745, 520, (130, 130, 250), 3.6, False),
+    ]
+
+    # 胜负已分时跳得更高更快，营造欢呼的效果
+    jump_h = 11 if excited else 6     # 跳跃高度（像素）
+    period = 620 if excited else 900  # 一次跳动周期（毫秒），越小越快
+
+    for x, feet_y, color, phase, hold_sign in crowd:
+        # 这一帧小人的跳动量：0~1 再乘高度；相位不同所以各有各的节奏
+        jump = wave(ticks, period, 1.0, phase) * jump_h
+        base_y = feet_y - jump                    # 跳起来时整体上移
+
+        # 两条腿：深灰色短矩形
+        pygame.draw.rect(screen, (35, 32, 52), (x - 7 + offx, base_y - 12 + offy, 5, 12))
+        pygame.draw.rect(screen, (35, 32, 52), (x + 2 + offx, base_y - 12 + offy, 5, 12))
+
+        # 身体：阵营色矩形
+        pygame.draw.rect(screen, color, (x - 10 + offx, base_y - 34 + offy, 20, 23))
+
+        # 头：肉色圆
+        pygame.draw.circle(
+            screen, FLESH, (int(x + offx), int(base_y - 42 + offy)), 7
+        )
+
+        # 手臂：一条从肩膀伸出的线段，末端随正弦波上下挥动
+        swing = wave(ticks, 320, 1.0, phase + 1.0)   # 0~1 的挥手节奏
+        if hold_sign:
+            # 举旗子的手：高高举起，末端在头顶上方并随节奏晃
+            hand_y = base_y - 62 - int(4 * swing)
+        else:
+            # 空着的手：在肩膀两侧挥动
+            hand_y = base_y - 28 - int(16 * swing)
+        pygame.draw.line(
+            screen, FLESH,
+            (x - 9 + offx, base_y - 30 + offy),
+            (x - 17 + offx, hand_y + offy), 3
+        )
+        pygame.draw.line(
+            screen, FLESH,
+            (x + 9 + offx, base_y - 30 + offy),
+            (x + 17 + offx, hand_y + offy), 3
+        )
+
+        # 举旗子的小人：在举手位置画一面写着“加油”的小旗
+        if hold_sign:
+            key = color
+            if key not in _cheer_sign_cache:        # 这个颜色第一次用时才渲染文字
+                _cheer_sign_cache[key] = render_text("加油", 13, WHITE)
+            sign_text = _cheer_sign_cache[key]
+            sign_x = x - 17 + offx                  # 旗面跟着举手的位置
+            sign_y = hand_y - 16 + offy
+            pygame.draw.rect(screen, color, (sign_x, sign_y, 34, 18))     # 旗面底色
+            pygame.draw.rect(screen, WHITE, (sign_x, sign_y, 34, 18), 1)  # 白色描边
+            screen.blit(sign_text, (sign_x + 1, sign_y + 2))              # “加油”文字
 
 
 # ============================================================
@@ -693,11 +858,14 @@ class StartState(GameState):
 
     def draw(self, screen):
         draw_background(screen)                         # 渐变夜空背景
-        draw_centered_text(screen, "格斗小游戏", 130, 72, YELLOW)
+        ticks = pygame.time.get_ticks()                 # 取一次时间，所有动画共用
 
-        # 让提示闪烁：用系统时间除以 500ms 判断奇偶
-        if (pygame.time.get_ticks() // 500) % 2 == 0:
-            draw_centered_text(screen, "按空格键进入下一步", 330, 32, WHITE)
+        # 标题：彩虹色 + 呼吸缩放，让标题一直“活”着
+        draw_animated_text(screen, "格斗小游戏", 125, 72, YELLOW,
+                           mode="rainbow", ticks=ticks)
+        # 提示文字：上下弹跳，比原来的硬闪烁更柔和、更醒目
+        draw_animated_text(screen, "按空格键进入下一步", 330, 32, WHITE,
+                           mode="bounce", ticks=ticks)
 
         draw_centered_text(screen, "纯色块 2D 格斗原型", 400, 22, GRAY)
         draw_centered_text(screen, "八神：近身快攻    大蛇：中远牵制", 435, 20, BLUE)
@@ -760,13 +928,19 @@ class SelectState(GameState):
 
     def draw(self, screen):
         draw_background(screen)
-        draw_centered_text(screen, "选取模式与英雄", 50, 46, YELLOW)
+        ticks = pygame.time.get_ticks()
+        # 标题：呼吸缩放
+        draw_animated_text(screen, "选取模式与英雄", 48, 46, YELLOW,
+                           mode="pulse", ticks=ticks)
 
         # 第一步：选对战模式
         if self.game.battle_mode is None:
             draw_centered_text(screen, "先选择对战模式", 160, 30, WHITE)
-            draw_centered_text(screen, "1. 双人对战（两名玩家各选英雄）", 230, 27, YELLOW)
-            draw_centered_text(screen, "2. 单人挑战 AI（敌方自动用另一位英雄）", 285, 27, YELLOW)
+            # 两个选项一个淡入淡出、一个弹跳，错开相位不会同步，更活泼
+            draw_animated_text(screen, "1. 双人对战（两名玩家各选英雄）", 230, 27, YELLOW,
+                               mode="fade", ticks=ticks, phase=0.0)
+            draw_animated_text(screen, "2. 单人挑战 AI（敌方自动用另一位英雄）", 285, 27, YELLOW,
+                               mode="fade", ticks=ticks, phase=2.0)
             return
 
         mode_text = "双人对战" if self.game.battle_mode == 1 else "单人挑战 AI"
@@ -796,7 +970,9 @@ class SelectState(GameState):
             draw_centered_text(screen, "敌方自动使用：" + enemy["name"], 275, 24, enemy["color"])
         else:
             draw_centered_text(screen, "玩家 2 已选择：" + enemy["name"], 275, 24, enemy["color"])
-        draw_centered_text(screen, "按回车进入格斗", 460, 28, YELLOW)
+        # 弹跳提示：告诉玩家可以进入格斗了
+        draw_animated_text(screen, "按回车进入格斗", 458, 28, YELLOW,
+                           mode="bounce", ticks=ticks)
 
 
 # ============================================================
@@ -1078,15 +1254,23 @@ class FightState(GameState):
             (offx, HORIZON + offy), (SCREEN_WIDTH + offx, HORIZON + offy), 2
         )
 
+        # 背景观众：在角色之前绘制，所以站在擂台后方；
+        # 分出胜负后 excited=True，小人们跳得更欢。
+        draw_cheer_crowd(
+            screen, pygame.time.get_ticks(),
+            excited=bool(self.result_text), offx=offx, offy=offy
+        )
+
         # 画世界物体：飞行道具和角色
         for projectile in self.projectiles:
             projectile.draw(screen, offx, offy)
         self.player1.draw(screen, offx, offy)
         self.player2.draw(screen, offx, offy)
 
-        # 顶部信息不跟随震动，保持 UI 稳定
+        # 顶部信息不跟随震动，保持 UI 稳定（标题用轻微呼吸，字号变化小不影响阅读）
         title = "当前出战英雄：" + self.player1.name + "    敌方英雄：" + self.player2.name
-        draw_centered_text(screen, title, 12, 22, WHITE)
+        draw_animated_text(screen, title, 12, 22, WHITE,
+                           mode="pulse", ticks=pygame.time.get_ticks())
         self.draw_health_bar(screen, 40, 60, 300, 20, self.player1, from_right=False)
         self.draw_health_bar(screen, 460, 60, 300, 20, self.player2, from_right=True)
 
@@ -1120,8 +1304,12 @@ class FightState(GameState):
             overlay.fill((10, 10, 28, 225))
             screen.blit(overlay, (150, 220))
             pygame.draw.rect(screen, WHITE, (150, 220, 500, 150), 3)
-            draw_centered_text(screen, self.result_text, 250, 48, YELLOW)
-            draw_centered_text(screen, "按空格进入第四章（ESC 也可直接进入）", 320, 22, WHITE)
+            # 胜负文字：呼吸放大 + 弹跳，突出“击败敌人”的瞬间
+            result_ticks = pygame.time.get_ticks()
+            draw_animated_text(screen, self.result_text, 248, 52, YELLOW,
+                               mode="pulse", ticks=result_ticks)
+            draw_animated_text(screen, "按空格进入第四章（ESC 也可直接进入）", 320, 22, WHITE,
+                               mode="bounce", ticks=result_ticks)
 
 
 # ============================================================
@@ -1151,10 +1339,15 @@ class EndState(GameState):
 
     def draw(self, screen):
         draw_background(screen)
-        draw_centered_text(screen, "游戏结束", 150, 64, YELLOW)
-        draw_centered_text(screen, "感谢游玩", 250, 44, WHITE)
-        draw_centered_text(screen, "按 R 键重新开始游戏", 350, 28, GREEN)
+        ticks = pygame.time.get_ticks()
+        # “游戏结束”用彩虹呼吸，“感谢游玩”淡入淡出，错开相位更耐看
+        draw_animated_text(screen, "游戏结束", 148, 64, YELLOW,
+                           mode="rainbow", ticks=ticks)
+        draw_animated_text(screen, "感谢游玩", 250, 44, WHITE,
+                           mode="fade", ticks=ticks, phase=1.0)
+        draw_animated_text(screen, "按 R 键重新开始游戏", 348, 28, GREEN,
+                           mode="bounce", ticks=ticks)
 
-        elapsed = pygame.time.get_ticks() - self.last_key_time
+        elapsed = ticks - self.last_key_time
         remain = max(0, (5000 - elapsed) / 1000.0)
         draw_centered_text(screen, "无操作 " + str(round(remain, 1)) + " 秒后自动返回", 420, 20, GRAY)
