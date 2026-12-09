@@ -1141,7 +1141,7 @@ class EndState(GameState):
     def handle_event(self, event):
         if event.type == pygame.KEYDOWN:
             self.last_key_time = pygame.time.get_ticks()  # 任意键盘操作都刷新计时
-            if event.key == pygame.K_R:
+            if event.key == pygame.K_r:
                 self.game.set_state(STATE_START)          # R 立即重新开始
 
     def update(self, dt):
