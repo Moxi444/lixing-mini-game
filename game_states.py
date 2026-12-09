@@ -93,6 +93,17 @@ POSE_FRAMES = {
             back_leg=shifted(BASE_BACK_LEG, dx=2),
         ),
     ],
+    # 跳跃：单帧姿势，双腿收起、手臂上扬，空中一直用这一帧
+    "jump": [
+        make_pose(
+            head=shifted(BASE_HEAD, dy=-4),
+            body=shifted(BASE_BODY, dy=-4),
+            front_arm=shifted(BASE_FRONT_ARM, dy=-12, dh=-8),
+            back_arm=shifted(BASE_BACK_ARM, dy=-10, dh=-6),
+            front_leg=shifted(BASE_FRONT_LEG, dx=4, dy=-6, dh=-8),
+            back_leg=shifted(BASE_BACK_LEG, dx=-4, dy=-4, dh=-6),
+        ),
+    ],
     # 受击：四帧后仰，整体向后移动，手臂甩开
     "hurt": [
         make_pose(
@@ -332,6 +343,10 @@ class Fighter:
         self.hurt_timer = 0.0                     # 受击硬直剩余时间
         self.knockback = 0.0                      # 击退速度
 
+        # 跳跃相关：y 表示脚底高度，越小跳得越高
+        self.on_ground = True                     # 是否站在地面上
+        self.jump_count = 0                       # 本次离地已经跳了几次（二段跳用）
+
         self.is_ai = is_ai                        # 是否由 AI 控制
         self.ai_state = "approach"                # AI 状态：approach/attack/retreat
         self.ai_move_dir = 0                      # AI 本轮移动方向
@@ -349,7 +364,38 @@ class Fighter:
     def clamp(self):
         """把角色限制在屏幕合理范围内，避免走出窗口。"""
         self.x = max(45, min(SCREEN_WIDTH - 45, self.x))
-        self.y = max(430, min(550, self.y))
+        # y 是脚底高度：最高不能越过天花板，最低只能站在地面上
+        if self.y < CEILING_Y:
+            self.y = CEILING_Y
+            if self.vy < 0:
+                self.vy = 0                       # 撞到天花板就停止上升
+        if self.y >= GROUND_Y:
+            self.y = GROUND_Y                     # 落地：脚底贴地
+            self.vy = 0                           # 垂直速度清零
+            self.on_ground = True                 # 标记重新站稳
+            self.jump_count = 0                   # 重置二段跳次数
+            if self.state == "jump":              # 落地后立刻回到站立姿势
+                self.state = "idle"
+                self.frame_index = 0
+                self.frame_timer = 0.0
+
+    def try_jump(self):
+        """
+        尝试跳跃。地面可以跳，空中还能再跳一次（二段跳）。
+        攻击和受击时不能跳，避免状态混乱。
+        """
+        if not self.alive or self.state in ("attack", "hurt"):
+            return False
+        if self.jump_count >= MAX_JUMPS:
+            return False                          # 已经用完两段跳
+        self.vy = -JUMP_SPEED                     # 负号表示向上
+        self.jump_count += 1                      # 用掉一次跳跃机会
+        self.on_ground = False                    # 离开地面
+        self.state = "jump"                       # 切到跳跃姿势
+        self.frame_index = 0
+        self.frame_timer = 0.0
+        self.vx = 0                               # 起跳时停下横向移动
+        return True
 
     def cooldown_remain(self, key):
         """返回某技能还剩多少毫秒冷却，0 表示可用。"""
@@ -368,6 +414,9 @@ class Fighter:
         if skill is None or not self.alive:
             return False
         if self.state in ("attack", "hurt"):
+            return False
+        # 空中只能放标记为 air_ok 的技能，蓄力/前冲类技能必须落地才能放
+        if not self.on_ground and not skill.get("air_ok", False):
             return False
         return self.cooldown_remain(key) == 0
 
@@ -400,7 +449,10 @@ class Fighter:
         self.knockback = 260 if self.x >= attacker_x else -260  # 往远离攻击者方向退
         self.current_skill = None                  # 被打断当前技能
         self.vx = 0
-        self.vy = 0
+        # 空中被击中会稍微往上弹一下再落下；地面被击中保持贴地
+        if not self.on_ground:
+            self.vy = -150
+            self.jump_count = MAX_JUMPS            # 被打飞后不能立刻再二段跳
 
     def current_frames(self):
         """根据当前状态返回正在播放的帧列表。"""
@@ -425,17 +477,28 @@ class Fighter:
             return True
         return False
 
-    def world_hitbox(self, hitbox):
+    def world_hitbox(self, hitbox, extend_to_ground=False):
         """
         把技能判定框从“相对坐标”转换成屏幕逻辑矩形。
         hitbox 格式：(前方偏移, 高度偏移, 宽, 高)
+
+        extend_to_ground=True 时，如果攻击者在空中，会把判定框底部一直延伸到地面。
+        这样空中出拳既能打到空中对手，也能打到站在地上的对手。
+        而地面攻击不延伸，低位招式（比如八稚女）就能被跳起来躲开。
         """
         hx, hy, hw, hh = hitbox
         if self.facing == 1:
             left = self.x + hx                      # 朝右：在前方右侧
         else:
             left = self.x - hx - hw                 # 朝左：镜像到前方左侧
-        return pygame.Rect(int(left), int(self.y + hy), int(hw), int(hh))
+        top = self.y + hy                           # 判定框顶部
+        height = hh                                 # 判定框高度
+        if extend_to_ground and not self.on_ground:
+            # 空中攻击：底部补到地面以下一点，保证能扫到地面上的敌人
+            ground_y = GROUND_Y + 10
+            if top + height < ground_y:
+                height = ground_y - top
+        return pygame.Rect(int(left), int(top), int(hw), int(height))
 
     def update(self, dt, enemy, projectiles):
         """
@@ -453,6 +516,12 @@ class Fighter:
         if self.state not in ("attack", "hurt") and enemy.alive:
             # 非攻击/受击时自动面向对手；攻击中保持出招方向，避免半路转身
             self.facing = 1 if enemy.x >= self.x else -1
+
+        # 重力：只要不在地面就持续加速下落，落地由 clamp() 处理
+        # 位移放在这里统一处理，这样攻击中、受击中也会正常下落
+        if not self.on_ground:
+            self.vy += GRAVITY * dt
+            self.y += self.vy * dt
 
         if self.state == "hurt":
             # 受击状态：被击退，播放后仰帧
@@ -488,7 +557,7 @@ class Fighter:
 
             if frame.get("hitbox") and not self.attack_hit and enemy.alive:
                 # 只有手臂伸到最远的帧带 hitbox；重叠时才命中
-                hb = self.world_hitbox(frame["hitbox"])
+                hb = self.world_hitbox(frame["hitbox"], extend_to_ground=True)
                 if hb.colliderect(enemy.hurtbox()):
                     enemy.take_damage(skill["damage"], self.x)
                     self.attack_hit = True         # 防止同一次攻击重复扣血
@@ -502,12 +571,18 @@ class Fighter:
                 self.frame_timer = 0.0
 
         else:
-            # 普通移动状态：外部（玩家按键或 AI）已经设置好 vx/vy
+            # 普通移动/跳跃状态：外部（玩家按键或 AI）已经设置好 vx
+            # y 方向位移已经在上面的重力部分统一处理，这里只管横向
             self.x += self.vx * dt
-            self.y += self.vy * dt
-            moving = abs(self.vx) > 1 or abs(self.vy) > 1
-            self.state = "walk" if moving else "idle"
-            self.advance_animation(130 if moving else 220)
+            if not self.on_ground:
+                # 在空中：保持跳跃姿势，只播放那一帧，不被 walk/idle 覆盖
+                self.state = "jump"
+                self.frame_index = 0
+                self.frame_timer = 0.0
+            else:
+                moving = abs(self.vx) > 1
+                self.state = "walk" if moving else "idle"
+                self.advance_animation(130 if moving else 220)
 
         self.clamp()                               # 限制在屏幕内
         return hit_occurred
@@ -517,11 +592,15 @@ class Fighter:
         frames = self.current_frames()
         frame = frames[min(self.frame_index, len(frames) - 1)]
 
-        # 地面阴影，先画所以会被角色盖住
+        # 地面阴影：跳起来时阴影留在地面并变小，帮助判断落地位置
+        height = GROUND_Y - self.y                  # 离地高度
+        shadow_w = max(20, 56 - height * 0.2)       # 跳得越高影子越小
         pygame.draw.ellipse(
             screen,
             SHADOW,
-            (int(self.x - 28 + offx), int(self.y - 2 + offy), 56, 10),
+            (int(self.x - shadow_w / 2 + offx),
+             int(GROUND_Y - 2 + offy),
+             int(shadow_w), 10),
         )
 
         # 蓄力光环：八神八酒杯、大蛇薙蓄力阶段显示
@@ -620,8 +699,9 @@ class StartState(GameState):
         if (pygame.time.get_ticks() // 500) % 2 == 0:
             draw_centered_text(screen, "按空格键进入下一步", 330, 32, WHITE)
 
-        draw_centered_text(screen, "纯色块 2D 格斗原型", 410, 22, GRAY)
-        draw_centered_text(screen, "八神：近身快攻    大蛇：中远牵制", 450, 20, BLUE)
+        draw_centered_text(screen, "纯色块 2D 格斗原型", 400, 22, GRAY)
+        draw_centered_text(screen, "八神：近身快攻    大蛇：中远牵制", 435, 20, BLUE)
+        draw_centered_text(screen, "W / ↑ 跳跃，可二段跳；部分技能可空中释放、跳起可躲低位攻击", 475, 18, YELLOW)
 
 
 # ============================================================
@@ -733,13 +813,16 @@ class FightState(GameState):
         pygame.K_l: "L",
         pygame.K_u: "U",
     }
-    # 玩家 2 技能键：小键盘 1/2/3/4，分别对应 J/K/L/U
+    # 玩家 2 技能键：主键盘数字 1/2/3/4，分别对应 J/K/L/U
+    # （原来的小键盘 1/2/3/4 改掉，因为很多笔记本没有数字小键盘）
     P2_SKILL_KEYS = {
-        pygame.K_KP1: "J",
-        pygame.K_KP2: "K",
-        pygame.K_KP3: "L",
-        pygame.K_KP4: "U",
+        pygame.K_1: "J",
+        pygame.K_2: "K",
+        pygame.K_3: "L",
+        pygame.K_4: "U",
     }
+    # 跳跃键：玩家 1 用 W，玩家 2 用方向键上
+    JUMP_KEYS = {pygame.K_w: 1, pygame.K_UP: 2}
 
     def on_enter(self):
         # 正常流程一定先选好英雄；这里补默认值，防止调试时直接跳场景导致崩溃
@@ -761,6 +844,8 @@ class FightState(GameState):
         self.shake_amount = 0                      # 屏幕震动幅度
         self.result_text = ""                      # 战斗结束提示文字
         self.result_time = 0                       # 结束提示出现时间
+        # 记录跳跃键是否已经按下，防止长按一次触发连续跳跃
+        self.jump_held = {1: False, 2: False}
 
     def trigger_shake(self, amount=5):
         """命中时触发轻微屏幕震动。"""
@@ -768,6 +853,11 @@ class FightState(GameState):
         self.shake_amount = amount
 
     def handle_event(self, event):
+        # 松开跳跃键时清除标记，这样下一次按下才能再次跳跃
+        if event.type == pygame.KEYUP and event.key in self.JUMP_KEYS:
+            self.jump_held[self.JUMP_KEYS[event.key]] = False
+            return
+
         if event.type != pygame.KEYDOWN:
             return
 
@@ -782,11 +872,21 @@ class FightState(GameState):
                 self.game.set_state(STATE_END)
             return
 
+        # 跳跃：玩家 1 按 W，玩家 2 按方向键上（双人模式才响应玩家 2）
+        if event.key in self.JUMP_KEYS:
+            who = self.JUMP_KEYS[event.key]
+            if not self.jump_held[who]:            # 只有第一次按下才跳
+                self.jump_held[who] = True
+                fighter = self.player1 if who == 1 else self.player2
+                if who == 1 or self.game.battle_mode == 1:
+                    fighter.try_jump()
+            return
+
         # 玩家 1：J/K/L/U 放技能
         if event.key in self.P1_SKILL_KEYS:
             self.player1.try_skill(self.P1_SKILL_KEYS[event.key])
 
-        # 玩家 2：双人模式下才响应小键盘 1/2/3/4
+        # 玩家 2：双人模式下才响应主键盘 1/2/3/4
         if self.game.battle_mode == 1 and event.key in self.P2_SKILL_KEYS:
             self.player2.try_skill(self.P2_SKILL_KEYS[event.key])
 
@@ -794,34 +894,24 @@ class FightState(GameState):
         """读取键盘状态，把玩家输入转成 vx/vy。"""
         keys = pygame.key.get_pressed()
 
-        # 玩家 1：WASD 移动
+        # 玩家 1：A/D 左右移动。W 已改为跳跃键，在 handle_event 里处理
         p1_vx = 0
-        p1_vy = 0
         if keys[pygame.K_a]:
             p1_vx -= self.player1.speed
         if keys[pygame.K_d]:
             p1_vx += self.player1.speed
-        if keys[pygame.K_w]:
-            p1_vy -= self.player1.speed * 0.7
-        if keys[pygame.K_s]:
-            p1_vy += self.player1.speed * 0.7
         self.player1.vx = p1_vx
-        self.player1.vy = p1_vy
+        # 注意：vy 现在由重力和跳跃控制，这里绝不能覆盖它
 
         # 单人模式下玩家 2 由 AI 控制；双人模式才读方向键
         if self.game.battle_mode == 1:
             p2_vx = 0
-            p2_vy = 0
             if keys[pygame.K_LEFT]:
                 p2_vx -= self.player2.speed
             if keys[pygame.K_RIGHT]:
                 p2_vx += self.player2.speed
-            if keys[pygame.K_UP]:
-                p2_vy -= self.player2.speed * 0.7
-            if keys[pygame.K_DOWN]:
-                p2_vy += self.player2.speed * 0.7
             self.player2.vx = p2_vx
-            self.player2.vy = p2_vy
+            # ↑ 已改为跳跃键，↓ 不再使用；vy 交给重力控制
 
     def update_ai(self, dt):
         """
@@ -962,12 +1052,14 @@ class FightState(GameState):
         for i, key in enumerate(SKILL_KEYS):
             skill = fighter.hero["skills"][key]
             remain = fighter.cooldown_remain(key)
+            # 空中可用的技能加一个 “空” 标记，方便玩家知道哪些能跳起来放
+            air_mark = " [空中可放]" if skill.get("air_ok", False) else ""
             if remain <= 0:
                 color = WHITE
-                text = key + "  " + skill["name"] + "  就绪"
+                text = key + "  " + skill["name"] + air_mark + "  就绪"
             else:
                 color = GRAY
-                text = key + "  " + skill["name"] + "  冷却 " + str(round(remain / 1000.0, 1)) + "s"
+                text = key + "  " + skill["name"] + air_mark + "  冷却 " + str(round(remain / 1000.0, 1)) + "s"
             screen.blit(render_text(text, 14, color), (x, now_y + i * 18))
 
     def draw(self, screen):
@@ -1006,9 +1098,15 @@ class FightState(GameState):
             )
 
         # 底部技能冷却提示
-        self.draw_skill_hints(screen, self.player1, 30, 420, "玩家1：WASD 移动，J/K/L/U 技能")
+        self.draw_skill_hints(
+            screen, self.player1, 30, 420,
+            "玩家1：A/D 移动，W 跳跃(可二段跳)，J/K/L/U 技能"
+        )
         if self.game.battle_mode == 1:
-            self.draw_skill_hints(screen, self.player2, 430, 420, "玩家2：方向键移动，小键盘1/2/3/4技能")
+            self.draw_skill_hints(
+                screen, self.player2, 430, 420,
+                "玩家2：←/→ 移动，↑ 跳跃，主键盘1/2/3/4技能"
+            )
         else:
             screen.blit(
                 render_text("单人模式：敌方由 AI 控制", 18, GRAY),

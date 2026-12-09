@@ -27,6 +27,13 @@ FPS = 60             # 主循环每秒最多刷新 60 次
 # 改成 300 后，普通拳要 15 下才打死，大招也要 3 下，对战更耐玩。
 MAX_HP = 300
 
+# 跳跃与重力参数。角色脚底 y 越小表示跳得越高。
+GROUND_Y = 500         # 地面高度：角色脚底落在这里
+GRAVITY = 1800         # 重力加速度，像素/秒²，越大下落越快
+JUMP_SPEED = 640       # 起跳初速度，向上为负；跳更高，躲低位攻击更容易
+MAX_JUMPS = 2          # 最多跳几次：2 表示可以二段跳
+CEILING_Y = 120        # 天花板，防止跳太高飞出屏幕
+
 
 # ============================================================
 # 二、颜色配置
@@ -268,6 +275,7 @@ HEROES = {
                 "cooldown": 0,
                 "frame_duration": 60,           # 6 帧 × 60ms = 360ms，出拳很快
                 "hitbox": IORI_J_HB,
+                "air_ok": True,                 # 空中可用：跳起来也能出拳
                 "projectile": None,
                 "frames": [
                     make_animation_frame(),
@@ -284,6 +292,7 @@ HEROES = {
                 "cooldown": 1000,               # 1 秒冷却
                 "frame_duration": 65,
                 "hitbox": IORI_K_HB,
+                "air_ok": False,                # 葵花三连要前冲，只能地面放
                 "projectile": None,
                 "frames": [
                     make_animation_frame(lean=0, dx=0),
@@ -304,6 +313,7 @@ HEROES = {
                 "cooldown": 2000,               # 2 秒冷却
                 "frame_duration": 65,
                 "hitbox": IORI_L_HB,
+                "air_ok": True,                 # 八稚女本身就是跳跃下砸，空中可放
                 "projectile": None,
                 "frames": [
                     make_animation_frame(jump=-12, dx=8, arm_extend=6),
@@ -324,6 +334,7 @@ HEROES = {
                 "cooldown": 3000,               # 3 秒冷却
                 "frame_duration": 70,
                 "hitbox": IORI_U_HB,
+                "air_ok": False,                # 八酒杯要蓄力前冲，只能地面放
                 "projectile": None,
                 "frames": [
                     make_animation_frame(charge=True),
@@ -363,6 +374,7 @@ HEROES = {
                 "cooldown": 0,
                 "frame_duration": 60,
                 "hitbox": OROCHI_J_HB,
+                "air_ok": True,                 # 普通拳空中可用
                 "projectile": None,
                 "frames": [
                     make_animation_frame(),
@@ -379,6 +391,7 @@ HEROES = {
                 "cooldown": 1500,               # 1.5 秒冷却
                 "frame_duration": 70,
                 "hitbox": OROCHI_K_HB,
+                "air_ok": True,                 # 阳光普照可以空中抬手放光圈
                 "projectile": None,
                 "frames": [
                     make_animation_frame(halo=True, arm_y=-6),
@@ -403,6 +416,7 @@ HEROES = {
                 "cooldown": 2500,               # 2.5 秒冷却
                 "frame_duration": 80,           # 每帧慢一些，出招比八稚女慢
                 "hitbox": OROCHI_L_HB,
+                "air_ok": True,                 # 神指可以空中点射
                 "projectile": None,
                 "frames": [
                     make_animation_frame(point=True, arm_extend=0),
@@ -429,6 +443,7 @@ HEROES = {
                 "cooldown": 3500,               # 3.5 秒冷却，全游戏最长
                 "frame_duration": 70,
                 "hitbox": None,                 # 没有近身判定，靠飞行道具命中
+                "air_ok": False,                # 大蛇薙要原地蓄力，只能地面放
                 "projectile": {
                     "width": 50,                # 能量块宽
                     "height": 36,               # 能量块高
